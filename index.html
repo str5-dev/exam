@@ -1,0 +1,142 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>University Collaborative Examination Platform</title>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef2f7;--card:#fff;--ink:#14213d;--line:#c5cfdd;--go:#0b6e5f;--time:#f2a900;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1726;--card:#18233a;--ink:#e8eefb;--line:#34435f;--go:#178f7c;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 'Atkinson Hyperlegible',system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px}h1{font-size:1.5rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin:12px 0}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px;box-sizing:border-box;max-width:100%}
+input:not([type=radio],[type=checkbox]),textarea,select{width:100%;margin:4px 0}
+button{background:var(--go);color:#fff;border:0;margin:4px 4px 4px 0;cursor:pointer}
+label.o{display:block;padding:8px 0}
+#clock{position:sticky;top:0;background:var(--time);color:#14213d;font-weight:700;text-align:center;font-size:1.4rem}
+table{width:100%}td:last-child{text-align:right}
+</style></head><body><div id="clock"></div><main><h1>University Collaborative Examination Platform</h1><div id="app"></div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>
+// EDIT THESE TWO (Supabase > Project Settings > API). Never put a secret key here.
+const URL_ = "https://ydkavghnskgxufmqcaha.supabase.co", KEY = "sb_publishable_HmZt2rE8qWio_2zSJ9EFjw_S5SkZ68G";
+const db = supabase.createClient(URL_, KEY);
+const $ = s => document.querySelector(s), app = $('#app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const run = async p => { const {data, error} = await p; if (error) { alert(error.message); throw error; } return data; };
+let timer, Q, view, ans = {}, dirty, end;
+const loop = (f, ms) => { clearInterval(timer); f(); timer = setInterval(f, ms); };
+setInterval(() => { const s = end ? Math.max(0, Math.round((end - Date.now()) / 1000)) : null;
+  $('#clock').textContent = s === null ? '' : `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`; }, 500);
+const table = b => `<table>${b.map((p,i) => `<tr><td>${i+1}. ${esc(p.name)}</td><td>${p.score ?? '…'}</td></tr>`).join('')}</table>`;
+
+/* ---------- student ---------- */
+const room = (new URLSearchParams(location.search).get('room') || '').toUpperCase();
+function home() {
+  clearInterval(timer); end = 0;
+  app.innerHTML = `<section><h2>Join an exam</h2><input id="c" placeholder="Room code" value="${esc(room)}"><input id="n" placeholder="Full name and ID number"><button id="j">Join exam</button></section><button id="t">Instructor sign in</button>`;
+  $('#j').onclick = async () => { const t = await run(db.rpc('join_room', {p_code: $('#c').value, p_name: $('#n').value}));
+    localStorage.token = t; localStorage.room = $('#c').value.trim().toUpperCase(); student(); };
+  $('#t').onclick = teacher;
+}
+function student() { Q = view = null; ans = {}; dirty = false; loop(poll, 4000); }
+let busy;
+async function poll(submit) {
+  if (busy) { if (submit === true) setTimeout(() => poll(true), 500); return; }
+  busy = true;
+  const sent = dirty ? JSON.stringify(ans) : null;
+  const {data: d, error} = await db.rpc('play', {p_token: localStorage.token, p_answers: sent ? ans : null,
+    p_submit: submit === true || (end > 0 && Date.now() >= end), p_need: !Q || (view === 'wait-review')});
+  busy = false;
+  if (error) { if (error.message.includes('Session not found')) { delete localStorage.token; home(); } return; }
+  if (sent === JSON.stringify(ans)) dirty = false;
+  end = d.started && !d.over ? Date.now() + d.left * 1000 : 0;
+  if (d.questions) { Q = d.questions; if (!view) ans = d.answers; }
+  const next = !d.started ? 'lobby' : d.over ? (Q && 'answer' in Q[0] ? 'review' : 'wait-review') : d.done ? 'done' : 'exam';
+  if (next !== view) { view = next; draw(d); if (view === 'wait-review') setTimeout(poll, 300); }
+  const l = $('#live'); if (l) l.innerHTML = `<p>${d.joined} joined</p>` + table(d.board);
+}
+function field(q, i) {
+  const a = ans[i];
+  if (q.type === 'mcq' || q.type === 'tf') return q.options.map(o => `<label class="o"><input type="radio" name="${i}" data-i="${i}" value="${esc(o)}" ${a===o?'checked':''}> ${esc(o)}</label>`).join('');
+  if (q.type === 'match') return q.options.map((o,k) => `<div>${esc(o)}<select data-i="${i}" data-k="${k}"><option value="">Choose</option>${q.choices.map(c => `<option ${a?.[k]===c?'selected':''}>${esc(c)}</option>`).join('')}</select></div>`).join('');
+  return `<textarea data-i="${i}" rows="${q.type==='short'?4:1}">${esc(a)}</textarea>`;
+}
+const show = a => Array.isArray(a) ? a.join(' | ') : a ?? 'No answer';
+function draw(d) {
+  let h = `<h2>${esc(d.title)}</h2>`;
+  if (view === 'lobby') h += `<section>You're in, ${esc(d.name)}. Wait for the instructor to start.</section>`;
+  if (view === 'exam') h += Q.map((q,i) => `<section><b>${i+1}. ${esc(q.q)}</b>${field(q,i)}</section>`).join('') + `<button id="s">Submit exam</button>`;
+  if (view === 'done' || view === 'review') h += `<section><h2>Your score: ${d.score} / ${d.total}</h2>${view==='done'?'Correct answers appear when the exam closes. Short answers await instructor marking.':''}</section>`;
+  if (view === 'review') h += Q.map((q,i) => `<section><b>${i+1}. ${esc(q.q)}</b><p>Your answer: ${esc(show(d.answers[i]))}<br>Correct: ${q.type==='match' ? q.options.map((o,k)=>esc(o+' = '+q.answer[k])).join('; ') : esc(q.answer)}</p><p>${esc(q.explanation)}</p></section>`).join('') + `<button id="x">Leave room</button>`;
+  app.innerHTML = h + `<section><h3>Leaderboard</h3><div id="live"></div></section>`;
+  app.oninput = e => { const {i,k} = e.target.dataset; if (i === undefined) return;
+    if (k === undefined) ans[i] = e.target.value; else (ans[i] ||= Q[i].options.map(() => ''))[k] = e.target.value; dirty = true; };
+  if ($('#s')) $('#s').onclick = () => confirm('Submit? You cannot change answers afterwards.') && poll(true);
+  if ($('#x')) $('#x').onclick = () => { delete localStorage.token; home(); };
+}
+
+/* ---------- instructor ---------- */
+async function teacher() {
+  clearInterval(timer); end = 0; app.oninput = null;
+  const {data: {session}} = await db.auth.getSession();
+  if (!session) {
+    app.innerHTML = `<section><input id="e" type="email" placeholder="Email"><input id="p" type="password" placeholder="Password"><button id="l">Sign in</button></section>`;
+    $('#l').onclick = async () => { await run(db.auth.signInWithPassword({email: $('#e').value, password: $('#p').value})); teacher(); };
+    return;
+  }
+  const exams = await run(db.from('exams').select('id,title,rooms(code)').order('created_at', {ascending: false}));
+  app.innerHTML = `<section><h2>New exam</h2><input id="title" placeholder="Exam title"><input id="f" type="file" accept=".pdf,.pptx">
+  <input id="num" type="number" value="10" min="1" max="50" aria-label="Number of questions"><select id="lv"><option>mixed difficulty</option><option>moderate</option><option>advanced</option></select>
+  ${['mcq','tf','fill','match','short'].map((t,i) => `<label><input type="checkbox" class="ty" value="${t}" checked> ${['MCQ','True/False','Fill blank','Matching','Short answer'][i]}</label> `).join('')}
+  <button id="g">Generate questions</button><div id="draft"></div></section>
+  <h2>My exams</h2>${exams.map(x => `<section><b>${esc(x.title)}</b><br>${x.rooms.map(r => `<button data-r="${r.code}">Room ${r.code}</button>`).join('')}<br><button data-n="${x.id}">Create room</button><button data-d="${x.id}">Delete exam</button></section>`).join('')}<button id="out">Sign out</button>`;
+  $('#out').onclick = async () => { await db.auth.signOut(); home(); };
+  $('#g').onclick = generate;
+  app.querySelectorAll('[data-r]').forEach(b => b.onclick = () => manage(b.dataset.r));
+  app.querySelectorAll('[data-n]').forEach(b => b.onclick = async () => { const m = parseInt(prompt('Duration in minutes', '30')); if (m > 0) { const r = await run(db.from('rooms').insert({exam_id: b.dataset.n, minutes: m}).select().single()); manage(r.code); } });
+  app.querySelectorAll('[data-d]').forEach(b => b.onclick = async () => { if (confirm('Delete this exam, its rooms and scores?')) { await run(db.from('exams').delete().eq('id', b.dataset.d)); teacher(); } });
+}
+async function generate() {
+  const file = $('#f').files[0], btn = $('#g');
+  if (!file || file.size > 10e6) return alert('Choose a PDF or PPTX under 10 MB');
+  const body = {count: $('#num').value, level: $('#lv').value, types: [...app.querySelectorAll('.ty:checked')].map(c => c.value).join()};
+  btn.disabled = true; btn.textContent = 'Generating…';
+  try {
+    if (/\.pdf$/i.test(file.name)) body.pdf = await new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.readAsDataURL(file); });
+    else {
+      const zip = await JSZip.loadAsync(file), names = Object.keys(zip.files).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a,b) => a.localeCompare(b, undefined, {numeric: true}));
+      body.text = (await Promise.all(names.map(async n => [...new DOMParser().parseFromString(await zip.files[n].async('text'), 'text/xml').getElementsByTagName('a:t')].map(t => t.textContent).join(' ')))).join('\n\n');
+    }
+    const {questions: qs} = await run(db.functions.invoke('generate', {body}));
+    $('#draft').innerHTML = '<p>Check every question and answer before saving. Clear a question to remove it.</p>' + qs.map((q,i) => `<section>${esc(q.type)}<textarea class="dq" rows="3">${esc(q.q)}</textarea>${q.options?.length ? `<small>${esc(q.options.join(' | '))}</small>` : ''}<input class="da" value="${esc(show(q.answer))}"></section>`).join('') + '<button id="save">Save exam</button>';
+    $('#save').onclick = async () => {
+      const dq = app.querySelectorAll('.dq'), da = app.querySelectorAll('.da');
+      const questions = qs.map((q,i) => { const answer = q.type === 'match' ? da[i].value.split('|').map(s => s.trim()) : da[i].value.trim();
+        return {...q, q: dq[i].value.trim(), answer, choices: q.type === 'match' ? [...answer].sort() : undefined}; }).filter(q => q.q);
+      if (!questions.length) return alert('No questions left');
+      await run(db.from('exams').insert({title: $('#title').value || file.name, questions})); teacher();
+    };
+  } finally { btn.disabled = false; btn.textContent = 'Generate questions'; }
+}
+async function manage(code) {
+  const link = `${location.origin}${location.pathname}?room=${code}`;
+  app.innerHTML = `<button id="b">Back to dashboard</button><section><h2>Room ${code}</h2><input readonly value="${esc(link)}"><button id="start">Start exam</button><button id="stop">End exam now</button></section><section id="res"></section>`;
+  $('#b').onclick = teacher;
+  const get = () => run(db.from('rooms').select('*,exams(questions)').eq('code', code).single());
+  $('#start').onclick = async () => { const r = await get(); if (r.started_at) return alert('Already started');
+    await run(db.from('rooms').update({started_at: new Date().toISOString(), ends_at: new Date(Date.now() + r.minutes * 6e4).toISOString()}).eq('code', code)); refresh(); };
+  $('#stop').onclick = async () => { if (confirm('End for everyone?')) { await run(db.from('rooms').update({ends_at: new Date().toISOString()}).eq('code', code).not('started_at', 'is', null)); refresh(); } };
+  async function refresh() {
+    await db.rpc('finalize', {p_code: code});
+    const r = await get(), ps = await run(db.from('players').select('*').eq('room', code).order('score', {ascending: false, nullsFirst: false}));
+    if (!$('#res')) return;
+    end = r.ends_at && new Date(r.ends_at) > Date.now() ? +new Date(r.ends_at) : 0;
+    const open = [...app.querySelectorAll('details[open]')].map(x => x.id);
+    $('#res').innerHTML = `<h3>${ps.length} students</h3>${table(ps)}` + ps.filter(p => p.submitted_at).map(p => `<details id="d${p.id}"><summary>Mark ${esc(p.name)}</summary>${r.exams.questions.map((q,i) => q.type === 'short' || q.type === 'fill' ? `<p>${esc(q.q)}<br>Model: ${esc(q.answer)}<br>Student: <b>${esc(p.answers[i])}</b> ${p.marks[i] === true ? '(marked correct)' : p.marks[i] === false ? '(marked wrong)' : ''}<br><button data-m="${p.id},${i},1">Correct</button><button data-m="${p.id},${i},0">Wrong</button></p>` : '').join('')}</details>`).join('');
+    open.forEach(id => { const x = document.getElementById(id); if (x) x.open = true; });
+    app.querySelectorAll('[data-m]').forEach(b => b.onclick = async () => { const [pid,i,ok] = b.dataset.m.split(','); await run(db.rpc('mark', {pid, i: +i, ok: ok === '1'})); refresh(); });
+  }
+  loop(refresh, 5000);
+}
+localStorage.token && (!room || localStorage.room === room) ? student() : home();
+</script></body></html>
